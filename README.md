@@ -13,7 +13,7 @@
 - [五、Nginx 反向代理与免费 HTTPS](#五nginx-反向代理与免费-https)
 - [六、Docker 与 Docker Compose](#六docker-与-docker-compose)
 - [七、Tailscale 组网](#七tailscale-组网)
-- [八、MariaDB 与 PostgreSQL 安全初始化](#八mariadb-与-postgresql-安全初始化)
+- [八、MariaDB、PostgreSQL 与 Redis 安全初始化](#八mariadbpostgresql-与-redis-安全初始化)
 - [九、Cloudflare 隐藏源站 IP](#九cloudflare-隐藏源站-ip)
 - [十、选机避坑与免费资源](#十选机避坑与免费资源)
 
@@ -185,6 +185,8 @@ sudo mtr -rwc 20 -T -P 443 你的VPS公网IP
 
 延伸阅读：[VPS 端口不通怎么排查：ss、curl、dig 与 mtr](https://vpslu.com/reviews/vps-network-port-troubleshooting-guide-2026-12.html)
 
+测速、回程路由和 IP 质量不是同一件事。常用脚本和各自看什么，见 [VPS 测速、回程路由与 IP 质量检测常用脚本速查：NextTrace、YABS、融合怪和 IPQuality](https://vpslu.com/reviews/vps-speedtest-route-ip-quality-scripts-2026-12.html)。
+
 ## 五、Nginx 反向代理与免费 HTTPS
 
 动手前确认三件事：域名已经解析到这台 VPS，80 / 443 已放行，后端程序在本机端口上运行。
@@ -228,6 +230,7 @@ sudo certbot renew --dry-run
 
 - [VPS Nginx 反向代理教程：配置域名代理本机端口与 Certbot 申请免费 HTTPS](https://vpslu.com/reviews/vps-nginx-reverse-proxy-https-guide-2026-12.html)
 - [域名怎么解析到 VPS，并配好 HTTPS](https://vpslu.com/reviews/domain-to-vps-dns-https-guide-2026-12.html)
+- [Caddy 反向代理与自动 HTTPS 入门：Caddyfile 转到本机端口，证书自动申请和续期](https://vpslu.com/reviews/vps-caddy-reverse-proxy-https-guide-2026-12.html)
 
 ## 六、Docker 与 Docker Compose
 
@@ -309,7 +312,7 @@ sudo tailscale set --advertise-exit-node
 
 延伸阅读：[VPS 用 Tailscale 组网入门：安装登录、MagicDNS、子网路由与出口节点](https://vpslu.com/reviews/vps-tailscale-mesh-vpn-guide-2026-12.html)
 
-## 八、MariaDB 与 PostgreSQL 安全初始化
+## 八、MariaDB、PostgreSQL 与 Redis 安全初始化
 
 两套数据库都一样：网站程序用单独的业务用户，不要把超级用户交给程序；只给本机程序用时，不要把数据库端口放到公网。
 
@@ -370,6 +373,12 @@ sudo -u postgres psql -X appdb < appdb.sql
 
 延伸阅读：[VPS 安装 PostgreSQL 教程：sudo -u postgres psql、listen_addresses、建库用户与 pg_dump 备份](https://vpslu.com/reviews/vps-postgresql-install-secure-guide-2026-12.html)
 
+### Redis
+
+Redis 同样优先只给本机用：保持监听本机地址，不要关闭保护模式，需要认证时再设置密码，避免 6379 对公网开放。
+
+延伸阅读：[VPS 安装 Redis 与安全加固入门：只监听本机，保持保护模式并设置密码](https://vpslu.com/reviews/vps-redis-install-secure-guide-2026-12.html)
+
 ## 九、Cloudflare 隐藏源站 IP
 
 把网站的 DNS 记录设为代理（橙色云朵）后，访客看到的是 Cloudflare 的地址。源站如果仍然接受任意来源的访问，别人知道真实 IP 后仍可绕过 Cloudflare 直连。
@@ -406,6 +415,7 @@ curl -I --resolve example.com:443:你的源站IP https://example.com
 | 免费虚拟主机 | [免费虚拟主机合集](https://vpslu.com/yangmao/free-web-hosting-collection-2026.html) |
 | 免费 AI 额度 | [免费 AI 额度汇总](https://vpslu.com/yangmao/free-ai-credits-roundup.html) |
 | 静态站免费托管对比 | [Cloudflare Pages、Vercel、Netlify 免费档对比](https://vpslu.com/yangmao/cloudflare-pages-vs-vercel-vs-netlify-free-2026.html) |
+| GitHub Pages 与 Cloudflare Pages | [GitHub Pages 与 Cloudflare Pages 免费建站对比](https://vpslu.com/yangmao/github-pages-vs-cloudflare-pages-free-2026.html) |
 
 静态站免费档的差别，按 2026-12-25 核对的官方页面：
 
