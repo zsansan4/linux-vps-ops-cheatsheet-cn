@@ -79,9 +79,20 @@ sudo firewall-cmd --reload
 
 ### 用了 Docker 要多留意
 
-Docker 发布端口时可能绕过 ufw 的规则。容器如果只给本机的 Nginx 用，发布端口时绑到 `127.0.0.1`，不要直接写成 `0.0.0.0`。
+Docker 发布端口时可能绕过 ufw 的规则。写下 `-p 8080:8080` 时，Docker 默认在所有网卡上发布端口，并在流量进入 ufw 主要使用的 INPUT 链之前，经 FORWARD 链转发进容器。所以 `ufw deny 8080` 往往挡不住已经发布出去的容器端口。
 
-延伸阅读：[VPS 防火墙入门：ufw 和 firewalld 怎么配置，先放行 SSH 再启用](https://vpslu.com/reviews/vps-firewall-ufw-firewalld-guide-2026-12.html)
+常见处理按场景选：
+
+- 前面有 Nginx 或 Caddy 时，把端口绑到本机：`"127.0.0.1:8080:80"`。公网只走 80/443。
+- 数据库和 Redis 这类只给同机应用用的容器，可以不写 `ports`，放在同一个自定义网络里用服务名互访。
+- 确实必须对公网暴露非 HTTP 端口、又只允许指定来源时，再在 Docker 预留的 `DOCKER-USER` 链里按来源限制。
+
+不要为了省事在 `/etc/docker/daemon.json` 里加 `"iptables": false`。Docker 官方文档不推荐这样做，容器联网和端口转发容易一起坏掉。
+
+延伸阅读：
+
+- [VPS 防火墙入门：ufw 和 firewalld 怎么配置，先放行 SSH 再启用](https://vpslu.com/reviews/vps-firewall-ufw-firewalld-guide-2026-12.html)
+- [Docker 暴露端口绕过 UFW 怎么办：127.0.0.1 绑定、DOCKER-USER 链与容器网络安全实战](https://vpslu.com/reviews/vps-docker-ufw-port-security-guide-2026-12.html)
 
 ## 三、SSH 密钥登录与 fail2ban
 
@@ -233,6 +244,39 @@ sudo certbot renew --dry-run
 - [VPS Nginx 反向代理教程：配置域名代理本机端口与 Certbot 申请免费 HTTPS](https://vpslu.com/reviews/vps-nginx-reverse-proxy-https-guide-2026-12.html)
 - [域名怎么解析到 VPS，并配好 HTTPS](https://vpslu.com/reviews/domain-to-vps-dns-https-guide-2026-12.html)
 - [Caddy 反向代理与自动 HTTPS 入门：Caddyfile 转到本机端口，证书自动申请和续期](https://vpslu.com/reviews/vps-caddy-reverse-proxy-https-guide-2026-12.html)
+
+### 多个二级域名时：acme.sh 用 DNS 验证签泛域名证书
+
+HTTP 验证不能签发 `*.example.com`，而且要求 80 端口能被证书机构访问。一台机器挂了多个二级域名，或者服务没有开放 80 端口时，可以用 acme.sh 配合 Cloudflare DNS API 做 DNS 验证。
+
+Cloudflare 里不要用 Global API Key。建一个只允许编辑指定域名 DNS 的 API Token。如果这个 Token 只授权了单个域名、又没有 Zone Read 权限，还要记下该域名的 Zone ID。
+
+```bash
+curl https://get.acme.sh | sh -s email=你的邮箱@example.com
+~/.acme.sh/acme.sh --set-default-ca --server letsencrypt
+
+export CF_Token="你的Cloudflare_API_Token"
+# 仅授权单域名且没有 Zone Read 时再导出：
+# export CF_Zone_ID="你的Zone_ID"
+
+~/.acme.sh/acme.sh --issue --dns dns_cf -d example.com -d '*.example.com'
+```
+
+`*.example.com` 只覆盖一级子域名，例如 `api.example.com`，不能覆盖 `a.b.example.com`，也不自动包含根域名 `example.com`，所以两个名字要一起写。
+
+不要让 Nginx 直接引用 `~/.acme.sh/` 里的内部文件。用 `--install-cert` 复制到固定目录，并写上续期后的重载命令：
+
+```bash
+sudo mkdir -p /etc/nginx/ssl/example.com
+~/.acme.sh/acme.sh --install-cert -d example.com --ecc \
+  --key-file /etc/nginx/ssl/example.com/privkey.pem \
+  --fullchain-file /etc/nginx/ssl/example.com/fullchain.pem \
+  --reloadcmd "systemctl reload nginx"
+```
+
+之后在站点配置里指向这两个文件。用 `crontab -l` 确认有每天运行的 `acme.sh --cron`。如果 acme.sh 装在普通用户下，重载 Nginx 需要相应权限，否则续期成功了证书也不会被加载。
+
+延伸阅读：[acme.sh 申请免费泛域名 HTTPS 证书指南：Cloudflare DNS API 自动验证与续期](https://vpslu.com/reviews/vps-acmesh-wildcard-ssl-dns-guide-2026-12.html)
 
 ## 六、Docker 与 Docker Compose
 
@@ -538,6 +582,34 @@ rclone sync /var/www/uploads r2:vps-backups/uploads-current \
 
 延伸阅读：[VPS 异地备份教程：rclone copy 与 sync 区别、Cloudflare R2 对象存储对接及 --backup-dir 防误删](https://vpslu.com/reviews/vps-rclone-offsite-backup-guide-2026-12.html)
 
+### restic：客户端加密的增量备份
+
+rclone 适合把已经打包好的文件同步到对象存储。如果还希望备份在客户端加密、按数据块增量去重，并按天、周、月清理旧快照，可以用 restic。它能直接对接 S3 兼容接口，例如 Cloudflare R2 或 Backblaze B2。
+
+仓库密码就是解密密钥。丢了以后，对象存储里的文件还在也恢复不了，要另外存进密码管理器。密钥和仓库密码不要明文写进 crontab，放进仅 root 可读的环境文件，权限设为 600。
+
+```bash
+sudo apt update && sudo apt install -y restic
+sudo chmod 600 /root/.restic-env
+```
+
+环境文件里放 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`RESTIC_REPOSITORY` 和 `RESTIC_PASSWORD`。R2 的仓库地址形如 `s3:https://你的ACCOUNT_ID.r2.cloudflarestorage.com/你的BUCKET名`。
+
+```bash
+source /root/.restic-env
+restic init
+
+# 数据库先导出，再和网站目录、配置一起备份
+restic backup /var/www /etc/nginx /var/backups/db.sql --exclude="*.log"
+
+restic forget --keep-daily 7 --keep-weekly 4 --keep-monthly 3 --prune
+restic restore latest --target /tmp/restore-test --include /etc/nginx
+```
+
+只备份不清理，历史快照会把免费存储额度慢慢用完。定时任务用 `flock` 防止上一次还没结束又叠跑一次。备份做完后，至少恢复一次到临时目录，确认密码和流程都可用。
+
+延伸阅读：[VPS 用 restic 自动加密增量备份到 Cloudflare R2 / Backblaze B2 指南](https://vpslu.com/reviews/vps-restic-encrypted-backup-r2-b2-2026-12.html)
+
 ### 用 rsync 换机
 
 提前把域名 DNS 的 TTL 调低。新机先装好同样的运行环境，并配好到旧机的 SSH。业务还在跑时先做一次全量预同步，停写之后再做最终增量。带 `--delete` 之前，先用 `-n`（`--dry-run`）看会删哪些文件。
@@ -561,6 +633,7 @@ rsync -avzPn --delete -e "ssh -p 22" \
 | 想看什么 | 入口 |
 |---|---|
 | 按预算选配置 | [按预算选 VPS](https://vpslu.com/reviews/vps-budget-guide-2026.html) |
+| 按用途挑年底年付 | [2026 年底低价年付 VPS 分场景选机对比](https://vpslu.com/reviews/budget-annual-vps-buying-guide-2026-12.html) |
 | 年付价格和续费坑 | [VPS 年付避坑](https://vpslu.com/reviews/vps-annual-plan-pitfalls-guide.html) |
 | 新手第一次买和登录 | [VPS 新手入门清单](https://vpslu.com/reviews/vps-beginner-checklist-guide.html) |
 | 免费 VPS | [2026 年 12 月免费 VPS 大全](https://vpslu.com/yangmao/free-vps-roundup-2026-12.html) |
