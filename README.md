@@ -15,7 +15,9 @@
 - [七、Tailscale 组网](#七tailscale-组网)
 - [八、MariaDB、PostgreSQL 与 Redis 安全初始化](#八mariadbpostgresql-与-redis-安全初始化)
 - [九、Cloudflare 隐藏源站 IP](#九cloudflare-隐藏源站-ip)
-- [十、选机避坑与免费资源](#十选机避坑与免费资源)
+- [十、定时任务、后台常驻与 Swap](#十定时任务后台常驻与-swap)
+- [十一、异地备份与换机迁移](#十一异地备份与换机迁移)
+- [十二、选机避坑与免费资源](#十二选机避坑与免费资源)
 
 ## 一、上线前：先确认 SSH 端口和备用入口
 
@@ -401,7 +403,158 @@ curl -I --resolve example.com:443:你的源站IP https://example.com
 
 延伸阅读：[Cloudflare 隐藏源站 IP 防打实操：DNS 代理、只放行 Cloudflare IP、Origin CA 与防直连检查](https://vpslu.com/reviews/cloudflare-hide-origin-ip-guide-2026-12.html)
 
-## 十、选机避坑与免费资源
+## 十、定时任务、后台常驻与 Swap
+
+### 定时任务：crontab 与 systemd Timer
+
+定时脚本如果跑得比间隔还久，下一次又会叠上来。用 `flock -n` 拿不到锁就直接退出，并记下日志：
+
+```bash
+30 3 * * * /usr/bin/flock -n /tmp/site-backup.lock /opt/scripts/backup.sh >> /var/log/site-backup.log 2>&1
+```
+
+需要错过时间后补跑、或要看每次执行结果时，systemd Timer 更清楚。服务和定时器分开写：
+
+```ini
+# /etc/systemd/system/site-backup.service
+[Unit]
+Description=Daily site backup
+
+[Service]
+Type=oneshot
+ExecStart=/opt/scripts/backup.sh
+```
+
+```ini
+# /etc/systemd/system/site-backup.timer
+[Unit]
+Description=Run daily site backup at 03:30
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now site-backup.timer
+systemctl list-timers --all
+```
+
+延伸阅读：[VPS 定时任务教程：Crontab 语法与 systemd Timer 对比、flock 防重入与日志重定向](https://vpslu.com/reviews/vps-cron-systemd-timer-guide-2026-12.html)
+
+### 让程序在后台常驻
+
+自己写的网站或脚本，用 systemd Service 托管，退出后按策略拉起，不要只靠 `nohup` 挂在终端里。
+
+```ini
+[Unit]
+Description=My Web App Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/myapp
+EnvironmentFile=-/opt/myapp/.env
+ExecStart=/opt/myapp/myapp --port 8080
+Restart=on-failure
+RestartSec=5
+StartLimitIntervalSec=60
+StartLimitBurst=5
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now myapp.service
+sudo systemctl status myapp.service
+
+sudo journalctl -u myapp.service -n 100 --no-pager
+sudo journalctl -u myapp.service --since "1 hour ago" -p err
+```
+
+延伸阅读：[VPS 后台运行教程：systemd Service 单元配置、Restart=on-failure 自动重启与 journalctl 查日志](https://vpslu.com/reviews/vps-systemd-service-daemon-guide-2026-12.html)
+
+### 内存不够时加 Swap
+
+Swap 只能当缓冲，不能代替加内存。先看现在有没有：
+
+```bash
+free -h
+swapon --show
+```
+
+没有的话，可以加一个 Swap 文件（示例为 1 GiB，按磁盘余量调整）：
+
+```bash
+sudo dd if=/dev/zero of=/swapfile bs=1MiB count=1024
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+```
+
+要开机后仍然生效，在 `/etc/fstab` 加一行。改之前先备份原文件，写错可能影响开机：
+
+```
+/swapfile none swap sw 0 0
+```
+
+`swappiness` 的常见默认值是 60。一般用途的 VPS 保持默认即可，没有一个对所有机器都最优的数字。
+
+延伸阅读：[VPS 内存不够怎么办：Swap 是什么、怎么添加 Swap 文件与 swappiness 说明](https://vpslu.com/reviews/vps-swap-memory-guide-2026-12.html)
+
+## 十一、异地备份与换机迁移
+
+快照和备份不是一回事。快照多半留在同一台机器或同一存储上，备份应按计划另存一份到别处。比较稳妥的是：改配置前打快照，日常再用异地备份兜底。
+
+延伸阅读：
+
+- [VPS 快照和备份有什么区别：保留时间、单文件恢复与异地备份怎么选](https://vpslu.com/reviews/vps-snapshot-vs-backup-guide-2026-12.html)
+- [VPS 有自动备份吗？共享主机与 VPS 备份责任区别](https://vpslu.com/reviews/vps-backup-responsibility-guide-2026-12.html)
+
+### rclone 同步到对象存储
+
+`copy` 只复制，不会删目标端多出来的文件；`sync` 会让目标端和源端一致，目标端多出来的文件会被删掉。用 `sync` 时加上 `--backup-dir`，被覆盖或删除的文件先挪到归档目录。正式跑之前先 `--dry-run`。
+
+```bash
+rclone lsd r2:
+
+rclone sync /var/www/uploads r2:vps-backups/uploads-current \
+  --backup-dir "r2:vps-backups/uploads-archive/$(date +%F)" \
+  --dry-run -v
+```
+
+确认列表无误后，再去掉 `--dry-run`。对象存储凭证按最小权限配置，不要把能删整个账号的密钥放进定时任务。
+
+延伸阅读：[VPS 异地备份教程：rclone copy 与 sync 区别、Cloudflare R2 对象存储对接及 --backup-dir 防误删](https://vpslu.com/reviews/vps-rclone-offsite-backup-guide-2026-12.html)
+
+### 用 rsync 换机
+
+提前把域名 DNS 的 TTL 调低。新机先装好同样的运行环境，并配好到旧机的 SSH。业务还在跑时先做一次全量预同步，停写之后再做最终增量。带 `--delete` 之前，先用 `-n`（`--dry-run`）看会删哪些文件。
+
+```bash
+rsync -avzP --bwlimit=5000 -e "ssh -p 22" \
+  root@旧机IP:/opt/apps/ /opt/apps/
+
+rsync -avzPn --delete -e "ssh -p 22" \
+  root@旧机IP:/opt/apps/ /opt/apps/
+```
+
+切换 DNS 之后，旧机保留 3～7 天再退订或重装，方便回退。
+
+延伸阅读：[VPS 迁移教程：rsync -avzP 增量同步、--bwlimit 限速、--dry-run 演练与 DNS 切换](https://vpslu.com/reviews/vps-rsync-server-migration-guide-2026-12.html)
+
+## 十二、选机避坑与免费资源
 
 买机器之前，先对预算、续费价、退款和 IP 能不能换。免费档适合试用和小站，不等于可以长期当生产服务器。
 
